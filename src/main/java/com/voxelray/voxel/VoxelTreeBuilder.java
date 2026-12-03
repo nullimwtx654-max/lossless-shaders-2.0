@@ -109,6 +109,10 @@ public final class VoxelTreeBuilder {
     }
 
     public void update(ClientLevel level, int playerChunkX, int playerChunkZ) {
+        update(level, playerChunkX, playerChunkZ, false);
+    }
+
+    public void update(ClientLevel level, int playerChunkX, int playerChunkZ, boolean warmupBoost) {
         int radius = VoxelRayConfig.CLIENT.voxelChunkRadius.get();
         int diameter = radius * 2 + 1;
         int totalSections = diameter * SECTION_HEIGHT * diameter;
@@ -163,17 +167,19 @@ public final class VoxelTreeBuilder {
             gpuDirty = true;
         }
 
-        // Build up to 48 unbuilt sections per tick within a 1.5ms budget (nearest rings first)
+        // Build up to 48 unbuilt sections per tick (160 / 6ms during initial world-load warmup)
+        int maxPerTick = warmupBoost ? 160 : 48;
+        long budgetNs = warmupBoost ? 6_000_000L : TICK_BUILD_BUDGET_NS;
         int builtThisTick = 0;
-        long deadlineNs = System.nanoTime() + TICK_BUILD_BUDGET_NS;
+        long deadlineNs = System.nanoTime() + budgetNs;
         int minCx = originChunkX - chunkRadius;
         int minCz = originChunkZ - chunkRadius;
         int center = chunkRadius;
 
         outer:
-        for (int ring = 0; ring <= chunkRadius && builtThisTick < 48; ring++) {
-            for (int czOff = Math.max(0, center - ring); czOff <= Math.min(gridDiameter - 1, center + ring) && builtThisTick < 48; czOff++) {
-                for (int cxOff = Math.max(0, center - ring); cxOff <= Math.min(gridDiameter - 1, center + ring) && builtThisTick < 48; cxOff++) {
+        for (int ring = 0; ring <= chunkRadius && builtThisTick < maxPerTick; ring++) {
+            for (int czOff = Math.max(0, center - ring); czOff <= Math.min(gridDiameter - 1, center + ring) && builtThisTick < maxPerTick; czOff++) {
+                for (int cxOff = Math.max(0, center - ring); cxOff <= Math.min(gridDiameter - 1, center + ring) && builtThisTick < maxPerTick; cxOff++) {
                     if (ring > 0 && Math.abs(cxOff - center) < ring && Math.abs(czOff - center) < ring) {
                         continue;
                     }
@@ -198,7 +204,7 @@ public final class VoxelTreeBuilder {
                         sectionBuilt[idx] = true;
                         gpuDirty = true;
                         builtThisTick++;
-                        if (builtThisTick >= 48 || ((builtThisTick & 3) == 0 && System.nanoTime() >= deadlineNs)) {
+                        if (builtThisTick >= maxPerTick || ((builtThisTick & 3) == 0 && System.nanoTime() >= deadlineNs)) {
                             break outer;
                         }
                     }
@@ -314,7 +320,7 @@ public final class VoxelTreeBuilder {
         return vol >= 0.30;
     }
 
-    private static boolean isFoliage(BlockState state) {
+    public static boolean isFoliage(BlockState state) {
         if (state.isAir()) {
             return false;
         }
@@ -577,6 +583,8 @@ public final class VoxelTreeBuilder {
     public int getGridMinBlockY() { return MIN_SECTION_Y << 4; }
     public int getGridMinBlockZ() { return (originChunkZ - chunkRadius) << 4; }
     public int getGridDiameter() { return gridDiameter; }
+
+    public int getTotalSectionCount() { return sectionBuilt.length; }
 
     public int getBuiltSectionCount() {
         int c = 0;

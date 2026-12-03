@@ -598,7 +598,7 @@ public final class VoxelRayConfigScreen extends Screen {
                         "Softly blurs very distant horizon pixels for a gentle cinematic look.");
                 y += step;
 
-                List<Integer> nearPxVals = List.of(16, 24, 34, 42, 48);
+                List<Integer> nearPxVals = List.of(8, 13, 18, 24, 34, 48);
                 addDescribed(CycleButton.<Integer>builder(val -> Component.literal(val + " px"))
                         .withValues(nearPxVals)
                         .withInitialValue(nearest(nearPxVals, VoxelRayConfig.CLIENT.shadowGradientNearPixels.get()))
@@ -607,11 +607,11 @@ public final class VoxelRayConfigScreen extends Screen {
                                 (btn, val) -> {
                                     VoxelRayConfig.CLIENT.shadowGradientNearPixels.set(val);
                                     markCustomGraphics();
-                                    lastTappedDesc = "Close-up shadow gradient width set to " + val + " px.";
+                                    lastTappedDesc = "Close-up shadow gradient width set to " + val + " px (exponential curve).";
                                 }),
-                        "Shadow edge gradient pixel radius up close (default 34 px).");
+                        "Max shadow gradient pixel radius up close (default 13 px; increase for higher resolutions).");
 
-                List<Integer> farPxVals = List.of(2, 4, 6, 8, 12);
+                List<Integer> farPxVals = List.of(1, 2, 3, 4, 6);
                 addDescribed(CycleButton.<Integer>builder(val -> Component.literal(val + " px"))
                         .withValues(farPxVals)
                         .withInitialValue(nearest(farPxVals, VoxelRayConfig.CLIENT.shadowGradientFarPixels.get()))
@@ -620,9 +620,9 @@ public final class VoxelRayConfigScreen extends Screen {
                                 (btn, val) -> {
                                     VoxelRayConfig.CLIENT.shadowGradientFarPixels.set(val);
                                     markCustomGraphics();
-                                    lastTappedDesc = "Far-distance shadow gradient width set to " + val + " px.";
+                                    lastTappedDesc = "Far shadow gradient width set to " + val + " px (beyond 5 chunks).";
                                 }),
-                        "Shadow edge gradient pixel radius far away (default 4 px).");
+                        "Minimum shadow gradient pixel radius after 5 chunks (default 1 px; ~3 px at 4 chunks).");
             }
 
         } else {
@@ -694,36 +694,34 @@ public final class VoxelRayConfigScreen extends Screen {
                     "[Experimental] Traces sun rays against nearby mobs' posed 3D models.");
             y += step;
 
-            addDescribed(CycleButton.<Boolean>builder(val -> Component.literal(val ? "Per-Area" : "Parallel"))
-                    .withValues(List.of(true, false))
-                    .withInitialValue(VoxelRayConfig.CLIENT.perAreaSun.get())
+            addDescribed(CycleButton.onOffBuilder(VoxelRayConfig.CLIENT.enableFullWaterReflections.get())
                     .create(leftX, y, colW, btnH,
-                            Component.literal("Sun Mode"),
+                            Component.literal("Full Reflect"),
                             (btn, val) -> {
-                                VoxelRayConfig.CLIENT.perAreaSun.set(val);
+                                VoxelRayConfig.CLIENT.enableFullWaterReflections.set(val);
                                 markCustomGraphics();
-                                lastTappedDesc = val ? "Per-Area sun anchored per 512x512 region." : "Parallel uniform sun rays.";
+                                lastTappedDesc = "[Experimental] Reflects grass, vines, flowers, and entities within 1 chunk in front of water.";
                             }),
-                    "Parallel uses uniform directional sunlight everywhere; Per-Area anchors sun per 512x512 region.");
-            addDescribed(CycleButton.onOffBuilder(VoxelRayConfig.CLIENT.enableSmallShadowSoften.get())
+                    "[Experimental] Reflects non-block foliage (grass, vines) and entities in a 1-chunk zone in front of water.");
+            addDescribed(CycleButton.onOffBuilder(VoxelRayConfig.CLIENT.enableReflectionBlur.get())
                     .create(rightX, y, colW, btnH,
-                            Component.literal("Small Shadows"),
+                            Component.literal("Refl Blur"),
                             (btn, val) -> {
-                                VoxelRayConfig.CLIENT.enableSmallShadowSoften.set(val);
+                                VoxelRayConfig.CLIENT.enableReflectionBlur.set(val);
                                 markCustomGraphics();
-                                lastTappedDesc = "Tiny 1-14 ray shadows render softer for cleaner visuals.";
+                                lastTappedDesc = "[Experimental] Softly blurs water reflections for a silky diffused look.";
                             }),
-                    "Softens very small 1-14 ray shadows so thin clutter doesn't look noisy.");
+                    "[Experimental] Adds a smooth 5-tap blur to water reflections.");
             y += step;
 
-            addDescribed(CycleButton.onOffBuilder(VoxelRayConfig.CLIENT.debugVoxelView.get())
+            addDescribed(CycleButton.onOffBuilder(VoxelRayConfig.CLIENT.enableWarmupScreen.get())
                     .create(leftX, y, colW, btnH,
-                            Component.literal("Voxel Debug"),
+                            Component.literal("Load Screen"),
                             (btn, val) -> {
-                                VoxelRayConfig.CLIENT.debugVoxelView.set(val);
-                                lastTappedDesc = "Visualizes the 64-tree and 4x4x4 micro-voxel grid in world space.";
+                                VoxelRayConfig.CLIENT.enableWarmupScreen.set(val);
+                                lastTappedDesc = "15s world-load warmup screen so 64-tree shadows are ready before you move.";
                             }),
-                    "Debug overlay highlighting 64-tree and micro-voxel cells directly in world space.");
+                    "Up to 15-second loading screen on world join while the 64-tree voxel cache builds.");
 
             boolean locked = VoxelRayRenderer.isRayLockActive();
             addDescribed(Button.builder(

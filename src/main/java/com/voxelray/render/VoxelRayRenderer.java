@@ -6,6 +6,7 @@ import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.brigadier.arguments.IntegerArgumentType;
 import com.mojang.brigadier.arguments.StringArgumentType;
 import com.voxelray.config.VoxelRayConfig;
+import com.voxelray.config.VoxelRayWarmupScreen;
 import com.voxelray.voxel.CloudShadowGridBuilder;
 import com.voxelray.voxel.ColoredGlassGridBuilder;
 import com.voxelray.voxel.AsyncWorldScanner;
@@ -86,6 +87,20 @@ public final class VoxelRayRenderer {
     private static float curCloudTopR = 1.0f, curCloudTopG = 1.0f, curCloudTopB = 1.0f;
     private static float curCloudBotR = 0.78f, curCloudBotG = 0.84f, curCloudBotB = 0.94f;
     private static boolean paletteInitialized = false;
+    private static boolean warmupPending = false;
+    private static boolean warmupActive = false;
+    private static int frameParity = 0;
+
+    public static void markWarmupDone() {
+        warmupPending = false;
+        warmupActive = false;
+    }
+
+    public static float getWarmupProgress() {
+        int total = TREE_BUILDER.getTotalSectionCount();
+        if (total <= 0) return 0.0f;
+        return Math.min(1.0f, (float) TREE_BUILDER.getBuiltSectionCount() / (float) total);
+    }
 
     // Debug /debug ray lock 2nd camera state
     private static boolean rayLockActive = false;
@@ -112,6 +127,14 @@ public final class VoxelRayRenderer {
     }
 
     @SubscribeEvent
+    public static void onLoggingIn(ClientPlayerNetworkEvent.LoggingIn event) {
+        if (VoxelRayConfig.isActive() && VoxelRayConfig.CLIENT.enableWarmupScreen.get()) {
+            warmupPending = true;
+            warmupActive = false;
+        }
+    }
+
+    @SubscribeEvent
     public static void onClientTick(ClientTickEvent.Post event) {
         if (!VoxelRayConfig.isActive()) {
             return;
@@ -121,7 +144,12 @@ public final class VoxelRayRenderer {
         if (level == null || mc.player == null) {
             return;
         }
-        TREE_BUILDER.update(level, mc.player.chunkPosition().x, mc.player.chunkPosition().z);
+        if (warmupPending && mc.screen == null) {
+            warmupPending = false;
+            warmupActive = true;
+            mc.setScreen(new VoxelRayWarmupScreen());
+        }
+        TREE_BUILDER.update(level, mc.player.chunkPosition().x, mc.player.chunkPosition().z, warmupActive);
         BlockPos lookPos = (mc.hitResult instanceof BlockHitResult bhr) ? bhr.getBlockPos() : null;
         TREE_BUILDER.refreshNearbyLive(level, mc.player.chunkPosition().x, mc.player.getBlockY(), mc.player.chunkPosition().z, lookPos);
         if (VoxelRayConfig.CLIENT.enableSubBlockVoxels.get()) {
@@ -166,6 +194,8 @@ public final class VoxelRayRenderer {
         smoothedSkyAdapt = 1.0f;
         SHADERS.destroy();
         paletteInitialized = false;
+        warmupPending = false;
+        warmupActive = false;
         rayLockActive = false;
         pendingRayLockCapture = false;
     }
@@ -811,7 +841,8 @@ public final class VoxelRayRenderer {
         boolean dynLightsOn = VoxelRayConfig.CLIENT.enableDynamicLights.get() && SHADERS.getDynLightProgram() != 0;
         int dynLightCount = 0;
         int dlListTexId = 0;
-        if (dynLightsOn || metalReflectReady) {
+        boolean waterReflectRan = waterReflectReady && !inFluid && SHADERS.getWaterReflectProgram() != 0;
+        if (dynLightsOn || metalReflectReady || waterReflectRan) {
             dynLightCount = DYN_LIGHT_SCANNER.prepareFrameLights(level, camPos, partialTick);
             dlListTexId = DYN_LIGHT_SCANNER.uploadLightTexture(); // preserves GL_TEXTURE0 safely!
         }
@@ -875,8 +906,8 @@ public final class VoxelRayRenderer {
             GL11.glDrawArrays(GL11.GL_TRIANGLES, 0, 3);
         }
 
-        // 2c. v1.3: Configurable-res calm voxel-bounced sky + textured forest reflections on still water
-        boolean waterReflectRan = waterReflectReady && !inFluid && SHADERS.getWaterReflectProgram() != 0;
+        // 2c. Interlaced voxel-bounced sky, cloud, glass, dynamic-light & experimental full reflections on still water
+        frameParity ^= 1;
         if (waterReflectRan) {
             GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, SHADERS.getWaterReflectFbo());
             GL11.glViewport(0, 0, SHADERS.getWaterReflectWidth(), SHADERS.getWaterReflectHeight());
@@ -920,10 +951,77 @@ public final class VoxelRayRenderer {
                     VoxelRayConfig.CLIENT.waterReflectSteps.get());
             GL20.glUniform1i(GL20.glGetUniformLocation(wrProg, "u_EnableFancyWater"),
                     VoxelRayConfig.CLIENT.enableFancyWater.get() ? 1 : 0);
-            GL20.glUniform1f(GL20.glGetUniformLocation(wrProg, "u_TimeSec"),
-                    (float) ((System.nanoTime() % 3600_000_000_000L) * 1e-9));
+            float timeSec = (float) ((System.nanoTime() % 3600_000_000_000L) * 1e-9);
+            GL20.glUniform1f(GL20.glGetUniformLocation(wrProg, "u_TimeSec"), timeSec);
             GL20.glUniform3f(GL20.glGetUniformLocation(wrProg, "u_DynamicLitTint"), curLitR, curLitG, curLitB);
             GL20.glUniform3f(GL20.glGetUniformLocation(wrProg, "u_DynamicShadowTint"), curShdR, curShdG, curShdB);
+            GL20.glUniform1i(GL20.glGetUniformLocation(wrProg, "u_FrameParity"), frameParity);
+            GL20.glUniform1f(GL20.glGetUniformLocation(wrProg, "u_CloudHeight"),
+                    (cloudShadowsReady && cloudHeightUniform > -1000.0f) ? cloudHeightUniform : -9999.0f);
+            if (cloudShadowsReady && cloudHeightUniform > -1000.0f) {
+                GL13.glActiveTexture(GL13.GL_TEXTURE3);
+                GL11.glBindTexture(GL11.GL_TEXTURE_2D, cloudShadowTexId);
+                GL20.glUniform1i(GL20.glGetUniformLocation(wrProg, "u_CloudShadowGrid"), 3);
+                GL20.glUniform2f(GL20.glGetUniformLocation(wrProg, "u_CloudGridMinXZ"),
+                        (float) CLOUD_SHADOW_BUILDER.getMinX(), (float) CLOUD_SHADOW_BUILDER.getMinZ());
+                GL20.glUniform1f(GL20.glGetUniformLocation(wrProg, "u_CloudCellSize"),
+                        (float) CloudShadowGridBuilder.CELL_SIZE);
+            }
+            GL20.glUniform3f(GL20.glGetUniformLocation(wrProg, "u_CloudTopTint"), curCloudTopR, curCloudTopG, curCloudTopB);
+            GL20.glUniform3f(GL20.glGetUniformLocation(wrProg, "u_CloudBottomTint"), curCloudBotR, curCloudBotG, curCloudBotB);
+            GL20.glUniform1f(GL20.glGetUniformLocation(wrProg, "u_CloudTintStrength"),
+                    VoxelRayConfig.CLIENT.cloudTintStrength.get().floatValue());
+            GL20.glUniform1i(GL20.glGetUniformLocation(wrProg, "u_HasRayGlassGrid"), glassGridReady ? 1 : 0);
+            if (glassGridReady) {
+                GL13.glActiveTexture(GL13.GL_TEXTURE4);
+                GL11.glBindTexture(GL11.GL_TEXTURE_2D, coloredGlassTexId);
+                GL20.glUniform1i(GL20.glGetUniformLocation(wrProg, "u_RayGlassGrid"), 4);
+                GL20.glUniform3i(GL20.glGetUniformLocation(wrProg, "u_RayGlassMin"),
+                        COLORED_GLASS_BUILDER.getMinX(), COLORED_GLASS_BUILDER.getMinY(), COLORED_GLASS_BUILDER.getMinZ());
+            }
+            GL13.glActiveTexture(GL13.GL_TEXTURE5);
+            GL11.glBindTexture(GL11.GL_TEXTURE_2D, dlListTexId);
+            GL20.glUniform1i(GL20.glGetUniformLocation(wrProg, "u_DynLightListTex"), 5);
+            GL20.glUniform1i(GL20.glGetUniformLocation(wrProg, "u_DynLightCount"), dynLightCount);
+
+            boolean fullRefl = VoxelRayConfig.CLIENT.enableFullWaterReflections.get();
+            GL20.glUniform1i(GL20.glGetUniformLocation(wrProg, "u_EnableFullWaterReflect"), fullRefl ? 1 : 0);
+            int reflEntCount = 0;
+            if (fullRefl) {
+                float[] eMin = new float[16 * 3];
+                float[] eMax = new float[16 * 3];
+                float[] eCol = new float[16 * 3];
+                double maxEntR2 = Math.pow(WATER_REFLECT_BUILDER.getSizeXZ() + 16.0, 2.0);
+                List<Entity> reflCands = new ArrayList<>();
+                for (Entity e : level.entitiesForRendering()) {
+                    if (!e.isAlive() || e.isInvisible()) continue;
+                    if (e.distanceToSqr(camPos) <= maxEntR2) {
+                        reflCands.add(e);
+                    }
+                }
+                reflCands.sort(Comparator.comparingDouble(e -> e.distanceToSqr(camPos)));
+                for (Entity e : reflCands) {
+                    if (reflEntCount >= 16) break;
+                    AABB box = e.getBoundingBox();
+                    int base = reflEntCount * 3;
+                    eMin[base] = (float) box.minX; eMin[base + 1] = (float) box.minY; eMin[base + 2] = (float) box.minZ;
+                    eMax[base] = (float) box.maxX; eMax[base + 1] = (float) box.maxY; eMax[base + 2] = (float) box.maxZ;
+                    if (e instanceof Player) {
+                        eCol[base] = 0.28f; eCol[base + 1] = 0.54f; eCol[base + 2] = 0.82f;
+                    } else if (e instanceof LivingEntity) {
+                        eCol[base] = 0.62f; eCol[base + 1] = 0.56f; eCol[base + 2] = 0.48f;
+                    } else {
+                        eCol[base] = 0.85f; eCol[base + 1] = 0.78f; eCol[base + 2] = 0.52f;
+                    }
+                    reflEntCount++;
+                }
+                if (reflEntCount > 0) {
+                    GL20.glUniform3fv(GL20.glGetUniformLocation(wrProg, "u_ReflEntityMin"), eMin);
+                    GL20.glUniform3fv(GL20.glGetUniformLocation(wrProg, "u_ReflEntityMax"), eMax);
+                    GL20.glUniform3fv(GL20.glGetUniformLocation(wrProg, "u_ReflEntityCol"), eCol);
+                }
+            }
+            GL20.glUniform1i(GL20.glGetUniformLocation(wrProg, "u_ReflEntityCount"), reflEntCount);
             GL11.glDrawArrays(GL11.GL_TRIANGLES, 0, 3);
         }
 
@@ -1015,6 +1113,12 @@ public final class VoxelRayRenderer {
         GL11.glBindTexture(GL11.GL_TEXTURE_2D, SHADERS.getWaterReflectTex());
         GL20.glUniform1i(GL20.glGetUniformLocation(compProg, "u_WaterReflectTex"), 5);
         GL20.glUniform1i(GL20.glGetUniformLocation(compProg, "u_EnableWaterReflect"), waterReflectRan ? 1 : 0);
+        GL20.glUniform1i(GL20.glGetUniformLocation(compProg, "u_EnableReflectionBlur"),
+                VoxelRayConfig.CLIENT.enableReflectionBlur.get() ? 1 : 0);
+        GL20.glUniform1i(GL20.glGetUniformLocation(compProg, "u_EnableFancyWater"),
+                VoxelRayConfig.CLIENT.enableFancyWater.get() ? 1 : 0);
+        GL20.glUniform1f(GL20.glGetUniformLocation(compProg, "u_TimeSec"),
+                (float) ((System.nanoTime() % 3600_000_000_000L) * 1e-9));
 
         GL13.glActiveTexture(GL13.GL_TEXTURE6);
         GL11.glBindTexture(GL11.GL_TEXTURE_2D, SHADERS.getMetalReflectTex());
