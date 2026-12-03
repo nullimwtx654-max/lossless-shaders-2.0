@@ -1,0 +1,15 @@
+# Gradle / build output
+.gradle/
+build/
+run/
+out/
+
+# IDE
+.idea/
+*.iml
+.vscode/
+
+# OS / misc
+.DS_Store
+*.class
+*.log
